@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>自动抠图</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { font-family: system-ui, sans-serif; background: #f0f2f5; min-height: 100vh; display: flex; flex-direction: column; align-items: center; padding: 40px 20px; }
+h1 { font-size: 28px; margin-bottom: 8px; color: #1a1a2e; }
+.subtitle { color: #666; margin-bottom: 30px; }
+
+.dropzone { width: 100%; max-width: 640px; border: 2px dashed #aaa; border-radius: 16px; padding: 60px 20px; text-align: center; cursor: pointer; transition: .2s; background: #fff; }
+.dropzone.dragover { border-color: #4a6cf7; background: #eef2ff; }
+.dropzone-icon { font-size: 48px; margin-bottom: 12px; }
+.dropzone p { font-size: 16px; color: #555; }
+.dropzone small { color: #999; }
+
+.toolbar { margin-bottom: 16px; display: flex; gap: 8px; justify-content: center; }
+.tool-btn { padding: 8px 20px; border: 2px solid #ddd; border-radius: 8px; background: #fff; font-size: 14px; cursor: pointer; transition: .2s; }
+.tool-btn.active { border-color: #4a6cf7; background: #eef2ff; color: #4a6cf7; font-weight: 600; }
+
+.result { width: 100%; max-width: 800px; margin-top: 24px; display: none; }
+.result.show { display: block; }
+.compare { display: flex; gap: 16px; flex-wrap: wrap; justify-content: center; }
+.card { flex: 1; min-width: 280px; background: #fff; border-radius: 12px; padding: 16px; box-shadow: 0 2px 8px rgba(0,0,0,.08); text-align: center; }
+.card h3 { margin-bottom: 12px; font-size: 15px; color: #333; }
+.card img { width: 100%; border-radius: 8px; display: block; }
+.img-wrap { position: relative; display: inline-block; width: 100%; }
+.img-wrap canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; cursor: crosshair; }
+.hint { margin-top: 8px; font-size: 13px; color: #888; min-height: 20px; }
+.actions { margin-top: 12px; display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+.btn { padding: 10px 28px; border: none; border-radius: 8px; font-size: 15px; cursor: pointer; text-decoration: none; transition: .2s; }
+.btn-primary { background: #4a6cf7; color: #fff; }
+.btn-primary:hover { background: #3b5de7; }
+.btn-primary:disabled { opacity: .4; cursor: default; }
+.btn-secondary { background: #e8e8e8; color: #333; }
+.btn-secondary:hover { background: #d5d5d5; }
+
+.loading { display: none; margin-top: 20px; align-items: center; gap: 12px; color: #666; }
+.loading.show { display: flex; }
+.spinner { width: 24px; height: 24px; border: 3px solid #ddd; border-top-color: #4a6cf7; border-radius: 50%; animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+.model-missing { background: #fff3cd; border: 1px solid #ffc107; border-radius: 12px; padding: 24px; max-width: 600px; margin-bottom: 24px; text-align: center; }
+.model-missing h3 { color: #856404; margin-bottom: 8px; }
+.model-missing code { display: block; background: #fff9e6; padding: 10px; border-radius: 6px; margin: 12px 0; word-break: break-all; font-size: 13px; }
+.model-missing a { color: #4a6cf7; }
+</style>
+</head>
+<body>
+
+<h1>自动抠图</h1>
+<p class="subtitle">上传图片，自动去除背景</p>
+
+{% if not model_ready %}
+<div class="model-missing">
+  <h3>模型尚未下载</h3>
+  <p>请先手动下载模型文件，放到以下位置：</p>
+  <code>{{ model_path }}</code>
+  <p><a href="https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2net.onnx" target="_blank">点击下载 u2net.onnx</a> (176MB)</p>
+  <p><small>下载完成后刷新本页面即可使用</small></p>
+</div>
+{% endif %}
+
+<div class="dropzone" id="dropzone">
+  <div class="dropzone-icon">🖼️</div>
+  <p>拖拽图片到此处，或点击选择文件</p>
+  <small>支持 JPG / PNG / WebP</small>
+  <input type="file" id="fileInput" accept="image/*" hidden>
+</div>
+
+<div class="loading" id="loading">
+  <div class="spinner"></div>
+  <span>正在抠图…</span>
+</div>
+
+<div class="result" id="result">
+  <div class="toolbar">
+    <button class="tool-btn active" id="modeAuto">全自动</button>
+    <button class="tool-btn" id="modeDraw">画圈选择</button>
+  </div>
+  <div class="compare">
+    <div class="card">
+      <h3>原图</h3>
+      <div class="img-wrap">
+        <img id="originalPreview" src="">
+        <canvas id="drawCanvas"></canvas>
+      </div>
+      <div class="hint" id="hint">上传后自动抠图</div>
+      <div class="actions" id="lassoActions" style="display:none">
+        <button class="btn btn-primary" id="confirmBtn">确认选区</button>
+        <button class="btn btn-secondary" id="clearBtn">清除重画</button>
+      </div>
+    </div>
+    <div class="card">
+      <h3>抠图结果</h3>
+      <img id="resultPreview" src="">
+    </div>
+  </div>
+  <div class="actions" style="margin-top:8px">
+    <a class="btn btn-primary" id="downloadBtn" download="rembg_result.png">下载 PNG</a>
+    <button class="btn btn-secondary" id="resetBtn">重新选择</button>
+  </div>
+</div>
+
+<script>
+const dz = document.getElementById('dropzone');
+const fi = document.getElementById('fileInput');
+const loading = document.getElementById('loading');
+const result = document.getElementById('result');
+const origPrev = document.getElementById('originalPreview');
+const resPrev = document.getElementById('resultPreview');
+const dlBtn = document.getElementById('downloadBtn');
+const resetBtn = document.getElementById('resetBtn');
+const drawCanvas = document.getElementById('drawCanvas');
+const ctx = drawCanvas.getContext('2d');
+const hint = document.getElementById('hint');
+const confirmBtn = document.getElementById('confirmBtn');
+const clearBtn = document.getElementById('clearBtn');
+const lassoActions = document.getElementById('lassoActions');
+const modeAuto = document.getElementById('modeAuto');
+const modeDraw = document.getElementById('modeDraw');
+const toolbar = document.querySelector('.toolbar');
+
+let currentFile = null;
+let mode = 'auto';
+let drawing = false;
+let pts = [];
+
+['dragenter','dragover','dragleave','drop'].forEach(ev => {
+  dz.addEventListener(ev, e => { e.preventDefault(); e.stopPropagation(); });
+});
+['dragenter','dragover'].forEach(e => dz.addEventListener(e, () => dz.classList.add('dragover')));
+['dragleave','drop'].forEach(e => dz.addEventListener(e, () => dz.classList.remove('dragover')));
+
+dz.addEventListener('drop', e => {
+  const f = e.dataTransfer.files[0];
+  if (f && f.type.startsWith('image/')) process(f);
+});
+dz.addEventListener('click', () => fi.click());
+fi.addEventListener('change', () => { if (fi.files[0]) process(fi.files[0]); });
+
+modeAuto.addEventListener('click', () => {
+  mode = 'auto';
+  modeAuto.classList.add('active');
+  modeDraw.classList.remove('active');
+  hideDrawUI();
+  hint.textContent = '点击原图中要保留的物体';
+  origPrev.style.cursor = 'crosshair';
+});
+
+modeDraw.addEventListener('click', () => {
+  mode = 'draw';
+  modeDraw.classList.add('active');
+  modeAuto.classList.remove('active');
+  origPrev.style.cursor = 'default';
+  hint.textContent = '按住鼠标圈出要抠的区域';
+});
+
+function hideDrawUI() {
+  lassoActions.style.display = 'none';
+  pts = [];
+  confirmBtn.disabled = true;
+  ctx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
+}
+
+function resizeCanvas() {
+  drawCanvas.width = origPrev.naturalWidth;
+  drawCanvas.height = origPrev.naturalHeight;
+  drawCanvas.style.width = '100%';
+  drawCanvas.style.height = '100%';
+}
+
+function redraw() {
+  ctx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
+  if (pts.length < 2) return;
+  ctx.beginPath();
+  ctx.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) {
+    ctx.lineTo(pts[i][0], pts[i][1]);
+  }
+  ctx.strokeStyle = '#4a6cf7';
+  ctx.lineWidth = 3;
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(74, 108, 247, 0.15)';
+  ctx.closePath();
+  ctx.fill();
+}
+
+// Canvas drawing events (only active in draw mode)
+drawCanvas.addEventListener('mousedown', (e) => {
+  if (mode !== 'draw') return;
+  const rect = drawCanvas.getBoundingClientRect();
+  const sx = drawCanvas.width / rect.width;
+  const sy = drawCanvas.height / rect.height;
+  const x = Math.round((e.clientX - rect.left) * sx);
+  const y = Math.round((e.clientY - rect.top) * sy);
+  drawing = true;
+  pts = [[x, y]];
+});
+
+drawCanvas.addEventListener('mousemove', (e) => {
+  if (!drawing) return;
+  const rect = drawCanvas.getBoundingClientRect();
+  const sx = drawCanvas.width / rect.width;
+  const sy = drawCanvas.height / rect.height;
+  const x = Math.round((e.clientX - rect.left) * sx);
+  const y = Math.round((e.clientY - rect.top) * sy);
+  pts.push([x, y]);
+  redraw();
+});
+
+drawCanvas.addEventListener('mouseup', () => {
+  if (!drawing) return;
+  drawing = false;
+  if (pts.length >= 3) {
+    confirmBtn.disabled = false;
+    lassoActions.style.display = 'flex';
+    hint.textContent = '检查选区，没问题点确认';
+  }
+});
+
+drawCanvas.addEventListener('mouseleave', () => {
+  drawing = false;
+});
+
+clearBtn.addEventListener('click', () => {
+  pts = [];
+  confirmBtn.disabled = true;
+  lassoActions.style.display = 'none';
+  ctx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
+  hint.textContent = '按住鼠标圈出要抠的区域';
+});
+
+async function process(file) {
+  {% if not model_ready %} alert('请先下载模型文件'); return; {% endif %}
+  currentFile = file;
+  hideDrawUI();
+  loading.classList.add('show');
+  result.classList.remove('show');
+  toolbar.style.display = 'flex';
+
+  const origUrl = URL.createObjectURL(file);
+  origPrev.onload = () => {
+    resizeCanvas();
+    ctx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
+  };
+  origPrev.src = origUrl;
+
+  if (mode === 'auto') {
+    hint.textContent = '点击原图中要保留的物体';
+    origPrev.style.cursor = 'crosshair';
+
+    const form = new FormData();
+    form.append('image', file);
+    try {
+      const res = await fetch('/upload', { method: 'POST', body: form });
+      if (!res.ok) { const e = await res.json(); alert(e.error || '失败'); return; }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      resPrev.src = url;
+      dlBtn.href = url;
+      dlBtn.download = file.name.replace(/\.[^.]+$/, '') + '_无背景.png';
+      result.classList.add('show');
+    } catch(e) { alert('请求失败: ' + e.message); }
+    finally { loading.classList.remove('show'); }
+  } else {
+    hint.textContent = '按住鼠标圈出要抠的区域';
+    origPrev.style.cursor = 'default';
+    result.classList.add('show');
+    loading.classList.remove('show');
+  }
+}
+
+origPrev.addEventListener('click', async (e) => {
+  if (mode !== 'auto' || !currentFile) return;
+  const rect = origPrev.getBoundingClientRect();
+  const sx = origPrev.naturalWidth / rect.width;
+  const sy = origPrev.naturalHeight / rect.height;
+  const x = Math.round((e.clientX - rect.left) * sx);
+  const y = Math.round((e.clientY - rect.top) * sy);
+
+  loading.querySelector('span').textContent = '正在抠图…';
+  loading.classList.add('show');
+
+  const form = new FormData();
+  form.append('image', currentFile);
+  form.append('x', x);
+  form.append('y', y);
+  try {
+    const res = await fetch('/extract', { method: 'POST', body: form });
+    if (!res.ok) { const e = await res.json(); alert(e.error || '失败'); loading.classList.remove('show'); return; }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    resPrev.src = url;
+    dlBtn.href = url;
+    dlBtn.download = currentFile.name.replace(/\.[^.]+$/, '') + '_局部.png';
+  } catch(e) { alert('请求失败: ' + e.message); }
+  finally { loading.classList.remove('show'); }
+});
+
+confirmBtn.addEventListener('click', async () => {
+  if (pts.length < 3 || !currentFile) return;
+  loading.querySelector('span').textContent = '正在抠图…';
+  loading.classList.add('show');
+
+  const form = new FormData();
+  form.append('image', currentFile);
+  form.append('points', JSON.stringify(pts));
+  try {
+    const res = await fetch('/crop-remove', { method: 'POST', body: form });
+    if (!res.ok) { const e = await res.json(); alert(e.error || '失败'); return; }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    resPrev.src = url;
+    dlBtn.href = url;
+    dlBtn.download = currentFile.name.replace(/\.[^.]+$/, '') + '_选区.png';
+  } catch(e) { alert('请求失败: ' + e.message); }
+  finally { loading.classList.remove('show'); }
+});
+
+resetBtn.addEventListener('click', () => {
+  result.classList.remove('show');
+  fi.value = '';
+  currentFile = null;
+  pts = [];
+  confirmBtn.disabled = true;
+  lassoActions.style.display = 'none';
+  ctx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
+});
+</script>
+</body>
+</html>

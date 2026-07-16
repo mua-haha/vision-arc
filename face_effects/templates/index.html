@@ -1,0 +1,650 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Face Effects</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: #0f172a;
+    color: #e2e8f0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    min-height: 100vh;
+    padding: 20px;
+}
+h1 { margin: 16px 0; font-size: 22px; }
+.controls {
+    display: flex;
+    gap: 10px;
+    margin-bottom: 16px;
+    flex-wrap: wrap;
+    justify-content: center;
+    align-items: center;
+}
+.controls select, .controls button {
+    background: #1e293b;
+    color: #e2e8f0;
+    border: 1px solid #334155;
+    border-radius: 8px;
+    padding: 8px 16px;
+    font-size: 15px;
+    cursor: pointer;
+}
+.controls select:focus { outline: none; border-color: #22c55e; }
+.controls button {
+    background: #22c55e;
+    color: #0f172a;
+    font-weight: 600;
+    border: none;
+    transition: background 0.2s;
+}
+.controls button:hover { background: #16a34a; }
+.container {
+    position: relative;
+    width: 100%;
+    max-width: 720px;
+    border-radius: 12px;
+    overflow: hidden;
+    box-shadow: 0 0 30px rgba(0,0,0,0.5);
+}
+.container video { display: none; }
+.container canvas { width: 100%; display: block; }
+.info {
+    margin-top: 12px;
+    text-align: center;
+    color: #94a3b8;
+    font-size: 14px;
+}
+.loading {
+    text-align: center;
+    padding: 60px 20px;
+    color: #64748b;
+}
+</style>
+</head>
+<body>
+<h1>Face Effects</h1>
+<div class="controls">
+    <select id="categorySelect">
+        <option value="">无特效</option>
+        <option value="facial_hair">胡子</option>
+        <option value="eyewear">眼镜</option>
+        <option value="headwear">头饰</option>
+        <option value="face">面部</option>
+    </select>
+    <select id="variantSelect" style="display:none"></select>
+    <button id="startBtn" onclick="toggleCamera()">开启摄像头</button>
+</div>
+<div id="loading" class="loading">加载 MediaPipe 模型中...</div>
+<div class="container" id="container" style="display:none">
+    <video id="video" autoplay playsinline></video>
+    <canvas id="canvas"></canvas>
+</div>
+<div class="info" id="info" style="display:none">
+    <span>●</span> 状态: <span id="status">检测中...</span>
+</div>
+
+<script type="module">
+import { FaceLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/vision_bundle.mjs";
+
+// ─── DOM refs ───
+const video = document.getElementById("video");
+const canvas = document.getElementById("canvas");
+const ctx = canvas.getContext("2d");
+const categorySelect = document.getElementById("categorySelect");
+const variantSelect = document.getElementById("variantSelect");
+const startBtn = document.getElementById("startBtn");
+const loadingEl = document.getElementById("loading");
+const containerEl = document.getElementById("container");
+const infoEl = document.getElementById("info");
+const statusEl = document.getElementById("status");
+
+// ─── Config ───
+const EFFECTS = {
+    facial_hair: {
+        label: "胡子",
+        variants: {
+            classic: { label: "经典胡" },
+            pencil: { label: "铅笔胡" },
+            handlebar: { label: "八字胡" },
+            walrus: { label: "海象胡" },
+            goatee: { label: "山羊胡" },
+            beard: { label: "络腮胡" },
+        }
+    },
+    eyewear: {
+        label: "眼镜",
+        variants: {
+            regular: { label: "普通眼镜" },
+            sunglasses: { label: "太阳镜" },
+            heart: { label: "爱心眼镜" },
+            round: { label: "圆框眼镜" },
+        }
+    },
+    headwear: {
+        label: "头饰",
+        variants: {
+            crown: { label: "皇冠" },
+            cat_ears: { label: "猫耳" },
+            cat_face: { label: "猫头" },
+            rabbit: { label: "兔耳" },
+            devil_horns: { label: "恶魔角" },
+            halo: { label: "天使光环" },
+            wizard_hat: { label: "巫师帽" },
+            cowboy_hat: { label: "牛仔帽" },
+            mask: { label: "面具" },
+        }
+    },
+    face: {
+        label: "面部",
+        variants: {
+            clown: { label: "小丑鼻" },
+            blush: { label: "腮红" },
+            whiskers: { label: "猫须" },
+            star_eyes: { label: "星星眼" },
+        }
+    }
+};
+
+// ─── SVG Path2D ───
+const P = {
+    mustache: new Path2D("M21 12C19 12 18 9 15 9S12 11 12 11 12 9 9 9 5 12 3 12C2 12 1 11 1 11S2 16 6 16C11 16 12 13 12 13S13 16 18 16C22 16 23 11 23 11S22 12 21 12Z"),
+    sunglasses: new Path2D("M1.24 15.018c.24.239 1.438.957 1.677 1.675.24.717.72 5.307 2.158 6.504 1.483 1.232 7.077.773 8.148.24 2.397-1.195 2.691-5.055 3.115-6.745.239-.957 1.677-.957 1.677-.957s1.438 0 1.678.956c.424 1.691.72 5.562 3.115 6.755 1.072.535 6.666.994 8.151-.238 1.436-1.197 1.915-5.799 2.155-6.517.238-.717 1.438-1.435 1.677-1.674.241-.239.241-1.196 0-1.436-.479-.478-6.134-.904-12.223-.239-1.215.133-1.677.478-4.554.478-2.875 0-3.339-.346-4.553-.478-6.085-.664-11.741-.238-12.221.24-.239.239-.239 1.197 0 1.436z"),
+    wizard_hat: new Path2D("M64 416L168.6 180.7c15.3-34.4 40.3-63.5 72-83.7l146.9-94c3-1.9 6.5-2.9 10-2.9C407.7 0 416 8.3 416 18.6l0 1.6c0 2.6-.5 5.1-1.4 7.5L354.8 176.9c-1.9 4.7-2.8 9.7-2.8 14.7c0 5.5 1.2 11 3.4 16.1L448 416l-207.1 0 11.8-35.4 40.4-13.5c6.5-2.2 10.9-8.3 10.9-15.2s-4.4-13-10.9-15.2l-40.4-13.5-13.5-40.4C237 276.4 230.9 272 224 272s-13 4.4-15.2 10.9l-13.5 40.4-40.4 13.5C148.4 339 144 345.1 144 352s4.4 13 10.9 15.2l40.4 13.5L207.1 416 64 416zM279.6 141.5c-1.1-3.3-4.1-5.5-7.6-5.5s-6.5 2.2-7.6 5.5l-6.7 20.2-20.2 6.7c-3.3 1.1-5.5 4.1-5.5 7.6s2.2 6.5 5.5 7.6l20.2 6.7 6.7 20.2c1.1 3.3 4.1 5.5 7.6 5.5s6.5-2.2 7.6-5.5l6.7-20.2 20.2-6.7c3.3-1.1 5.5-4.1 5.5-7.6s-2.2-6.5-5.5-7.6l-20.2-6.7-6.7-20.2zM32 448l448 0c17.7 0 32 14.3 32 32s-14.3 32-32 32L32 512c-17.7 0-32-14.3-32-32s14.3-32 32-32z"),
+    cowboy_hat: new Path2D("M320 64c14.4 0 22.3-7 30.8-14.4C360.4 41.1 370.7 32 392 32c49.3 0 84.4 152.2 97.9 221.9C447.8 272.1 390.9 288 320 288s-127.8-15.9-169.9-34.1C163.6 184.2 198.7 32 248 32c21.3 0 31.6 9.1 41.2 17.6C297.7 57 305.6 64 320 64zM111.1 270.7c47.2 24.5 117.5 49.3 209 49.3s161.8-24.8 208.9-49.3c24.8-12.9 49.8-28.3 70.1-47.7c7.9-7.9 20.2-9.2 29.6-3.3c9.5 5.9 13.5 17.9 9.9 28.5c-13.5 37.7-38.4 72.3-66.1 100.6C523.7 398.9 443.6 448 320 448s-203.6-49.1-252.5-99.2C39.8 320.4 14.9 285.8 1.4 248.1c-3.6-10.6 .4-22.6 9.9-28.5c9.5-5.9 21.7-4.5 29.6 3.3c20.4 19.4 45.3 34.8 70.1 47.7z"),
+    mask: new Path2D("M288 64C64 64 0 160 0 272S80 448 176 448l8.4 0c24.2 0 46.4-13.7 57.2-35.4l23.2-46.3c4.4-8.8 13.3-14.3 23.2-14.3s18.8 5.5 23.2 14.3l23.2 46.3c10.8 21.7 33 35.4 57.2 35.4l8.4 0c96 0 176-64 176-176s-64-208-288-208zM96 256a64 64 0 1 1 128 0A64 64 0 1 1 96 256zm320-64a64 64 0 1 1 0 128 64 64 0 1 1 0-128z"),
+    rabbit: new Path2D("M18.05,21L15.32,16.26C15.32,14.53 14.25,13.42 12.95,13.42C12.05,13.42 11.27,13.92 10.87,14.66C11.2,14.47 11.59,14.37 12,14.37C13.3,14.37 14.36,15.43 14.36,16.73C14.36,18.04 13.31,19.11 12,19.11H15.3V21H6.79C6.55,21 6.3,20.91 6.12,20.72C5.75,20.35 5.75,19.75 6.12,19.38V19.38L6.62,18.88C6.28,18.73 6,18.5 5.72,18.26C5.5,18.76 5,19.11 4.42,19.11C3.64,19.11 3,18.47 3,17.68C3,16.9 3.64,16.26 4.42,16.26L4.89,16.34V14.37C4.89,11.75 7,9.63 9.63,9.63H9.65C11.77,9.64 13.42,10.47 13.42,9.16C13.42,8.23 13.62,7.86 13.96,7.34C13.23,7 12.4,6.79 11.53,6.79C11,6.79 10.58,6.37 10.58,5.84C10.58,5.41 10.86,5.05 11.25,4.93L10.58,4.89C10.06,4.89 9.63,4.47 9.63,3.95C9.63,3.42 10.06,3 10.58,3H11.53C13.63,3 15.47,4.15 16.46,5.85L16.74,5.84C17.45,5.84 18.11,6.07 18.65,6.45L19.1,6.83C21.27,8.78 21,10.1 21,10.11C21,11.39 19.94,12.44 18.65,12.44L18.16,12.39V12.47C18.16,13.58 17.68,14.57 16.93,15.27L20.24,21H18.05M18.16,7.74C17.63,7.74 17.21,8.16 17.21,8.68C17.21,9.21 17.63,9.63 18.16,9.63C18.68,9.63 19.11,9.21 19.11,8.68C19.11,8.16 18.68,7.74 18.16,7.74Z"),
+};
+
+// ─── SVG Images to preload ───
+const ICON_NAMES = ["glasses_tw","crown_tw","cat_tw","devil_tw","angel_tw","clown_tw"];
+const icons = {};
+
+async function preloadIcons() {
+    await Promise.all(ICON_NAMES.map(name =>
+        new Promise(resolve => {
+            const img = new Image();
+            img.onload = () => { icons[name] = img; resolve(); };
+            img.onerror = () => resolve();
+            img.src = `/static/${name}.svg`;
+        })
+    ));
+}
+
+// ─── Update variants on category change ───
+function updateVariants() {
+    const cat = categorySelect.value;
+    variantSelect.innerHTML = "";
+    if (!cat) { variantSelect.style.display = "none"; return; }
+    variantSelect.style.display = "";
+    const config = EFFECTS[cat];
+    if (!config) return;
+    let first = true;
+    for (const [key, v] of Object.entries(config.variants)) {
+        const opt = document.createElement("option");
+        opt.value = key;
+        opt.textContent = v.label;
+        if (first) opt.selected = true;
+        variantSelect.appendChild(opt);
+        first = false;
+    }
+}
+categorySelect.addEventListener("change", updateVariants);
+updateVariants();
+
+// ─── MediaPipe ───
+let faceLandmarker = null;
+let stream = null;
+let running = false;
+let animId = null;
+
+try {
+    const vision = await FilesetResolver.forVisionTasks("/static/wasm");
+    faceLandmarker = await FaceLandmarker.createFromOptions(vision, {
+        baseOptions: { modelAssetPath: "/static/face_landmarker.task", delegate: "GPU" },
+        runningMode: "VIDEO", numFaces: 5, outputFaceBlendshapes: true,
+    });
+    loadingEl.textContent = "准备就绪，点击开启摄像头";
+} catch (e) {
+    loadingEl.textContent = "模型加载失败: " + e.message;
+}
+
+// ─── Preload SVGs after MediaPipe ───
+preloadIcons();
+
+// ─── Camera toggle ───
+window.toggleCamera = async function() {
+    if (running) { stopCamera(); return; }
+    if (!faceLandmarker) return;
+    try {
+        stream = await navigator.mediaDevices.getUserMedia({
+            video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: "user" }
+        });
+        video.srcObject = stream;
+        await video.play();
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        containerEl.style.display = "block";
+        infoEl.style.display = "block";
+        loadingEl.style.display = "none";
+        running = true;
+        startBtn.textContent = "停止摄像头";
+        render();
+    } catch (e) {
+        loadingEl.textContent = "摄像头启动失败: " + e.message;
+    }
+};
+
+function stopCamera() {
+    running = false;
+    if (animId) cancelAnimationFrame(animId);
+    if (stream) stream.getTracks().forEach(t => t.stop());
+    stream = null; video.srcObject = null;
+    startBtn.textContent = "开启摄像头";
+    statusEl.textContent = "已停止";
+}
+
+function render() {
+    if (!running) return;
+    animId = requestAnimationFrame(render);
+    if (video.readyState < 2) return;
+    const w = canvas.width, h = canvas.height;
+    ctx.save();
+    ctx.translate(w, 0);
+    ctx.scale(-1, 1);
+    ctx.drawImage(video, 0, 0, w, h);
+    ctx.restore();
+    try {
+        const result = faceLandmarker.detectForVideo(video, performance.now());
+        if (result.faceLandmarks && result.faceLandmarks.length > 0) {
+            for (const lm of result.faceLandmarks) {
+                drawEffect(lm, w, h);
+            }
+            statusEl.textContent = `检测到 ${result.faceLandmarks.length} 张脸`;
+        } else {
+            statusEl.textContent = "未检测到人脸";
+        }
+    } catch (e) {
+        statusEl.textContent = "检测错误";
+    }
+}
+
+// ═══════════════════════════════════════
+//  Tools
+// ═══════════════════════════════════════
+
+function dist(ax, ay, bx, by) {
+    return Math.sqrt((ax-bx)**2 + (ay-by)**2);
+}
+
+function fm(lm, w, h) {
+    const px = i => (1-lm[i].x)*w;
+    const py = i => lm[i].y*h;
+    const fw = dist(px(234),py(234),px(454),py(454));
+    const fh = dist(px(10),py(10),px(152),py(152));
+    const mcx = (px(61)+px(291))/2;
+    const mcy = (py(61)+py(291))/2;
+    return {px,py,fw,fh,mcx,mcy, cx:px(10),cy:py(10), nx:px(4),ny:py(4), ulx:px(13),uly:py(13) };
+}
+
+function drawSVGPath(path, cx, cy, size, angle=0, vb=24) {
+    ctx.save();
+    ctx.translate(cx, cy);
+    if (angle) ctx.rotate(angle);
+    const s = size/vb;
+    ctx.scale(s, s);
+    ctx.translate(-vb/2, -vb/2);
+    ctx.fillStyle = "#1a1a1a";
+    ctx.fill(path);
+    ctx.restore();
+}
+
+function drawSVGImg(name, cx, cy, size) {
+    const img = icons[name];
+    if (!img) return;
+    ctx.save();
+    ctx.translate(cx, cy);
+    const s = size / Math.max(img.naturalWidth, img.naturalHeight);
+    ctx.scale(s, s);
+    ctx.translate(-img.naturalWidth/2, -img.naturalHeight/2);
+    ctx.drawImage(img, 0, 0);
+    ctx.restore();
+}
+
+function drawEmoji(e, x, y, sz) {
+    ctx.save();
+    ctx.font = `${sz}px "Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(e, x, y);
+    ctx.restore();
+}
+
+// ═══════════════════════════════════════
+//  Main dispatch
+// ═══════════════════════════════════════
+
+function drawEffect(lm, w, h) {
+    const cat = categorySelect.value;
+    const varKey = variantSelect.value;
+    if (!cat || !varKey) return;
+    const m = fm(lm, w, h);
+    switch (cat) {
+        case "facial_hair": drawFacialHair(m, varKey); break;
+        case "eyewear": drawEyewear(m, varKey); break;
+        case "headwear": drawHeadwear(m, varKey); break;
+        case "face": drawFace(m, varKey); break;
+    }
+}
+
+// ═══════════════════════════════════════
+//  胡子
+// ═══════════════════════════════════════
+
+function drawFacialHair(m, key) {
+    const {px,py,fw,fh,mcx,ny,uly} = m;
+    const by = (ny+uly)/2;
+    const angle = Math.atan2(py(291)-py(61), px(291)-px(61));
+
+    if (key === "classic") {
+        drawSVGPath(P.mustache, mcx, by, fw*0.35, angle);
+    } else if (key === "pencil") {
+        ctx.save();
+        ctx.translate(mcx, by);
+        ctx.rotate(angle);
+        const s = fw*0.2/24;
+        ctx.scale(s*0.5, s*0.3);
+        ctx.translate(-12, -12);
+        ctx.fillStyle = "#1a1a1a";
+        ctx.fill(P.mustache);
+        ctx.restore();
+    } else if (key === "handlebar") {
+        drawSVGPath(P.mustache, mcx, by, fw*0.38, angle);
+        const hw = fw*0.19;
+        const curl = fw*0.04;
+        ctx.strokeStyle = "#1a1a1a";
+        ctx.lineWidth = fw*0.015;
+        for (const sd of [-1, 1]) {
+            const ex = mcx + sd*hw*Math.cos(angle);
+            const ey = by + sd*hw*Math.sin(angle);
+            ctx.save();
+            ctx.translate(ex, ey);
+            ctx.rotate(angle + sd*0.8);
+            ctx.beginPath();
+            ctx.arc(0, -curl, curl, 0, Math.PI*1.5);
+            ctx.stroke();
+            ctx.restore();
+        }
+    } else if (key === "walrus") {
+        ctx.save();
+        ctx.translate(mcx, by + fh*0.02);
+        ctx.rotate(angle);
+        const s = fw*0.5/24;
+        ctx.scale(s*1.2, s*1.1);
+        ctx.translate(-12, -14);
+        ctx.fillStyle = "#2d1f1a";
+        ctx.fill(P.mustache);
+        ctx.restore();
+    } else if (key === "goatee") {
+        const cx = (px(61)+px(291))/2;
+        const chin = py(152);
+        const lip = py(14);
+        const gy = (lip + chin)/2;
+        const gw = fw*0.06;
+        const gh = fw*0.1;
+        ctx.save();
+        ctx.shadowColor = "rgba(0,0,0,0.2)";
+        ctx.shadowBlur = 3;
+        const g = ctx.createLinearGradient(cx, gy-gh, cx, gy+gh);
+        g.addColorStop(0, "#2d1f1a");
+        g.addColorStop(1, "#1a1a1a");
+        ctx.beginPath();
+        ctx.moveTo(cx-gw, gy);
+        ctx.quadraticCurveTo(cx-gw*0.5, gy-gh, cx, gy-gh*0.5);
+        ctx.quadraticCurveTo(cx+gw*0.5, gy-gh, cx+gw, gy);
+        ctx.quadraticCurveTo(cx+gw*0.5, gy+gh, cx, gy+gh*0.5);
+        ctx.quadraticCurveTo(cx-gw*0.5, gy+gh, cx-gw, gy);
+        ctx.closePath();
+        ctx.fillStyle = g;
+        ctx.fill();
+        ctx.restore();
+    } else if (key === "beard") {
+        const chin = py(152);
+        const jawL = px(234), jawR = px(454);
+        ctx.save();
+        const g = ctx.createLinearGradient(0, uly, 0, chin);
+        g.addColorStop(0, "#2d1f1a");
+        g.addColorStop(0.3, "#1a1a1a");
+        g.addColorStop(1, "#111");
+        ctx.shadowColor = "rgba(0,0,0,0.2)";
+        ctx.shadowBlur = 4;
+        ctx.beginPath();
+        ctx.moveTo(mcx - fw*0.12, uly);
+        ctx.quadraticCurveTo(jawL + fw*0.05, (uly+chin)*0.5, mcx - fw*0.1, chin);
+        ctx.quadraticCurveTo(mcx, chin + fw*0.02, mcx + fw*0.1, chin);
+        ctx.quadraticCurveTo(jawR - fw*0.05, (uly+chin)*0.5, mcx + fw*0.12, uly);
+        ctx.fillStyle = g;
+        ctx.fill();
+        ctx.restore();
+    }
+}
+
+// ═══════════════════════════════════════
+//  眼镜
+// ═══════════════════════════════════════
+
+function drawEyewear(m, key) {
+    const {px,py,fw} = m;
+    const lei=px(33),ley=py(33), leo=px(133),ley2=py(133);
+    const rei=px(362),rey=py(362), reo=px(263),rey2=py(263);
+    const lcx=(lei+leo)/2,lcy=(ley+ley2)/2;
+    const rcx=(rei+reo)/2,rcy=(rey+rey2)/2;
+    const ew = dist(lei,ley,leo,ley2);
+    const angle = Math.atan2(ley2-ley, leo-lei);
+
+    if (key === "regular") {
+        const sz = fw*0.18;
+        drawSVGImg("glasses_tw", (lcx+rcx)/2, (lcy+rcy)/2, sz);
+    } else if (key === "sunglasses") {
+        const sz = fw*0.45;
+        drawSVGPath(P.sunglasses, (lcx+rcx)/2, (lcy+rcy)/2, sz, angle, 36);
+    } else if (key === "heart") {
+        drawHeartGlasses(m);
+    } else if (key === "round") {
+        drawRoundGlasses(m);
+    }
+}
+
+function drawHeartGlasses(m) {
+    const {px,py} = m;
+    const lei=px(33),ley=py(33), leo=px(133),ley2=py(133);
+    const rei=px(362),rey=py(362), reo=px(263),rey2=py(263);
+    const ew = dist(lei,ley,leo,ley2);
+    const lcx=(lei+leo)/2,lcy=(ley+ley2)/2;
+    const rcx=(rei+reo)/2,rcy=(rey+rey2)/2;
+    const la=Math.atan2(ley2-ley, leo-lei);
+    const ra=Math.atan2(rey2-rey, reo-rei);
+
+    function heart(cx,cy,sz,rot) {
+        ctx.save();
+        ctx.translate(cx,cy);
+        ctx.rotate(rot);
+        ctx.scale(sz/20,sz/20);
+        ctx.shadowColor="rgba(220,38,38,0.3)";
+        ctx.shadowBlur=6;
+        ctx.beginPath();
+        ctx.moveTo(0,6);
+        ctx.bezierCurveTo(-12,-8,-24,8,0,20);
+        ctx.bezierCurveTo(24,8,12,-8,0,6);
+        ctx.closePath();
+        const g=ctx.createLinearGradient(-20,0,20,0);
+        g.addColorStop(0,"#ef4444"); g.addColorStop(0.5,"#f87171"); g.addColorStop(1,"#ef4444");
+        ctx.fillStyle=g; ctx.fill();
+        ctx.strokeStyle="#dc2626"; ctx.lineWidth=1; ctx.stroke();
+        ctx.restore();
+    }
+    heart(lcx,lcy,ew*0.9,la);
+    heart(rcx,rcy,ew*0.9,ra);
+}
+
+function drawRoundGlasses(m) {
+    const {px,py} = m;
+    const lei=px(33),ley=py(33), leo=px(133),ley2=py(133);
+    const rei=px(362),rey=py(362), reo=px(263),rey2=py(263);
+    const lcx=(lei+leo)/2,lcy=(ley+ley2)/2;
+    const rcx=(rei+reo)/2,rcy=(rey+rey2)/2;
+    const ew = dist(lei,ley,leo,ley2);
+    const la=Math.atan2(ley2-ley, leo-lei);
+    const ra=Math.atan2(rey2-rey, reo-rei);
+    const bx=(lcx+rcx)/2, by=(lcy+rcy)/2+ew*0.25;
+
+    ctx.save();
+    ctx.strokeStyle="#333"; ctx.lineWidth=3; ctx.fillStyle="rgba(200,200,200,0.12)";
+    ctx.save(); ctx.translate(lcx,lcy); ctx.rotate(la); ctx.beginPath();
+    ctx.arc(0,0,ew*0.5,0,Math.PI*2); ctx.stroke(); ctx.fill(); ctx.restore();
+    ctx.save(); ctx.translate(rcx,rcy); ctx.rotate(ra); ctx.beginPath();
+    ctx.arc(0,0,ew*0.5,0,Math.PI*2); ctx.stroke(); ctx.fill(); ctx.restore();
+    ctx.beginPath(); ctx.moveTo(lcx+ew*0.45,lcy);
+    ctx.quadraticCurveTo(bx,by,rcx-ew*0.45,rcy); ctx.stroke();
+    ctx.restore();
+}
+
+// ═══════════════════════════════════════
+//  头饰
+// ═══════════════════════════════════════
+
+function drawHeadwear(m, key) {
+    const {px,py,fw,fh,cx,cy} = m;
+
+    if (key === "crown") {
+        const sz = fw*0.45;
+        drawSVGImg("crown_tw", cx, cy-fh*0.50, sz);
+    } else if (key === "cat_ears") {
+        drawCatEars(m);
+    } else if (key === "cat_face") {
+        drawSVGImg("cat_tw", cx, cy-fh*0.42, fw*0.45);
+    } else if (key === "rabbit") {
+        const sz = fw*0.35;
+        drawSVGPath(P.rabbit, cx, cy-fh*0.48, sz, 0, 24);
+    } else if (key === "devil_horns") {
+        drawSVGImg("devil_tw", cx, cy-fh*0.46, fw*0.45);
+    } else if (key === "halo") {
+        drawSVGImg("angel_tw", cx, cy-fh*0.48, fw*0.4);
+    } else if (key === "wizard_hat") {
+        const sz = fw*0.8;
+        ctx.save();
+        ctx.translate(cx, cy-fh*0.42);
+        ctx.scale(sz/512, sz/512);
+        ctx.translate(-256, -256);
+        ctx.fillStyle = "#4a0080";
+        ctx.fill(P.wizard_hat);
+        ctx.restore();
+    } else if (key === "cowboy_hat") {
+        const sz = fw*0.7;
+        ctx.save();
+        ctx.translate(cx, cy-fh*0.38);
+        ctx.scale(sz/640, sz/512);
+        ctx.translate(-320, -256);
+        ctx.fillStyle = "#8B4513";
+        ctx.fill(P.cowboy_hat);
+        ctx.restore();
+    } else if (key === "mask") {
+        const sz = fw*0.5;
+        ctx.save();
+        ctx.translate(cx, cy+fh*0.05);
+        ctx.scale(sz/576, sz/512);
+        ctx.translate(-288, -256);
+        ctx.fillStyle = "#2dd4bf";
+        ctx.fill(P.mask);
+        ctx.restore();
+    }
+}
+
+function drawCatEars(m) {
+    const {px,py,fw,fh,cx,cy} = m;
+    const ew=fw*0.22, eh=ew*1.5, yOff=fh*0.45, xOff=fw*0.32;
+    const g = ctx.createLinearGradient(0,cy-yOff-eh,0,cy-yOff);
+    g.addColorStop(0,"#f97316"); g.addColorStop(0.6,"#ea580c"); g.addColorStop(1,"#c2410c");
+    for (const sd of [-1,1]) {
+        const ex=cx+sd*xOff, ey=cy-yOff;
+        ctx.save(); ctx.translate(ex,ey); ctx.rotate(sd*0.2);
+        ctx.shadowColor="rgba(0,0,0,0.25)"; ctx.shadowBlur=6; ctx.shadowOffsetY=2;
+        ctx.beginPath(); ctx.moveTo(-ew/2,eh); ctx.lineTo(0,-eh); ctx.lineTo(ew/2,eh); ctx.closePath();
+        ctx.fillStyle=g; ctx.fill();
+        ctx.restore();
+        ctx.save(); ctx.translate(ex,ey); ctx.rotate(sd*0.2);
+        ctx.beginPath(); ctx.moveTo(-ew/4,eh*0.4); ctx.lineTo(0,-eh*0.5); ctx.lineTo(ew/4,eh*0.4); ctx.closePath();
+        ctx.fillStyle="#fbcfe8"; ctx.fill();
+        ctx.restore();
+    }
+}
+
+// ═══════════════════════════════════════
+//  面部
+// ═══════════════════════════════════════
+
+function drawFace(m, key) {
+    const {px,py,fw,fh,cx,cy,nx,ny} = m;
+
+    if (key === "clown") {
+        drawSVGImg("clown_tw", cx, cy+fh*0.15, fw*0.55);
+    } else if (key === "blush") {
+        drawBlush(m);
+    } else if (key === "whiskers") {
+        drawWhiskers(m);
+    } else if (key === "star_eyes") {
+        drawStarEyes(m);
+    }
+}
+
+function drawBlush(m) {
+    const {px,py,fw,fh,nx,ny} = m;
+    const lc={x:(px(33)+px(61))/2,y:(ny+py(61))/2};
+    const rc={x:(px(263)+px(291))/2,y:(ny+py(291))/2};
+    const r=fw*0.1;
+    for (const c of [lc,rc]) {
+        const g=ctx.createRadialGradient(c.x,c.y,0,c.x,c.y,r);
+        g.addColorStop(0,"rgba(255,80,80,0.3)");
+        g.addColorStop(0.6,"rgba(255,60,60,0.15)");
+        g.addColorStop(1,"rgba(255,60,60,0)");
+        ctx.beginPath(); ctx.arc(c.x,c.y,r,0,Math.PI*2);
+        ctx.fillStyle=g; ctx.fill();
+    }
+}
+
+function drawWhiskers(m) {
+    const {px,py,fw,fh} = m;
+    const nx=px(4),ny=py(4);
+    const mcx=(px(61)+px(291))/2,mcy=(py(61)+py(291))/2;
+    ctx.strokeStyle = "#333"; ctx.lineWidth = 2;
+    for (const sd of [-1,1]) {
+        const bx = nx + sd*fw*0.1;
+        for (let i=0; i<3; i++) {
+            const yOff = -5 + i*5;
+            ctx.beginPath();
+            ctx.moveTo(bx, ny+yOff);
+            ctx.lineTo(bx + sd*fw*0.2, ny+yOff - sd*3);
+            ctx.stroke();
+        }
+    }
+}
+
+function drawStarEyes(m) {
+    const {px,py,fw,fh} = m;
+    const lcx=(px(33)+px(133))/2,lcy=(py(33)+py(133))/2;
+    const rcx=(px(362)+px(263))/2,rcy=(py(362)+py(263))/2;
+    const ew = dist(px(33),py(33),px(133),py(133));
+    const sz = ew*0.9;
+    for (const [ex,ey] of [[lcx,lcy],[rcx,rcy]]) {
+        drawEmoji("\u2B50", ex, ey, sz);
+    }
+}
+
+console.log("Face Effects 已加载");
+</script>
+</body>
+</html>

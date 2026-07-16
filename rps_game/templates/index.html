@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>石头剪刀布 - 作弊版</title>
+<script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#0a0a12;color:#fff;font-family:'Segoe UI',sans-serif;height:100vh;overflow:hidden;display:flex;flex-direction:column}
+.bg-particles{position:fixed;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:0}
+.bg-particles span{position:absolute;width:2px;height:2px;background:#fff;border-radius:50%;animation:drift linear infinite}
+@keyframes drift{0%{transform:translateY(100vh) scale(0);opacity:0}10%{opacity:1}90%{opacity:1}100%{transform:translateY(-10vh) scale(1);opacity:0}}
+
+.header{z-index:1;display:flex;align-items:center;justify-content:center;padding:12px 20px 0;gap:16px;position:relative}
+.title{font-size:1.3rem;font-weight:700;background:linear-gradient(135deg,#f093fb,#f5576c);-webkit-background-clip:text;-webkit-text-fill-color:transparent;letter-spacing:2px}
+.tabs{display:flex;gap:6px}
+.tab{padding:5px 16px;border-radius:14px;border:1px solid rgba(255,255,255,.2);cursor:pointer;font-size:.75rem;transition:.3s;background:transparent;color:#888}
+.tab.active{background:rgba(245,87,108,.2);border-color:#f5576c;color:#fff}
+
+.arena{z-index:1;flex:1;display:flex;position:relative}
+.half{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;position:relative;overflow:hidden}
+.half.left{border-right:1px solid rgba(255,255,255,.08)}
+.half.right{background:#000}
+.half.right video,.half.right img{width:100%;height:100%;object-fit:cover;position:absolute;top:0;left:0}
+
+.half-label{position:absolute;top:15px;font-size:.75rem;color:rgba(255,255,255,.4);letter-spacing:3px;text-transform:uppercase;z-index:2}
+.half-label.left{left:20px}
+.half-label.right{right:20px}
+
+.computer-svg{width:280px;height:280px;display:flex;align-items:center;justify-content:center;z-index:1}
+.computer-svg img{width:100%;height:100%;object-fit:contain;filter:drop-shadow(0 0 40px rgba(245,87,108,.3));transition:transform .3s}
+.computer-svg img.pop{transform:scale(1.2);filter:drop-shadow(0 0 60px rgba(245,87,108,.5))}
+.computer-name{font-size:1.2rem;font-weight:600;color:#f5576c;margin-top:10px;z-index:1}
+
+.player-overlay{position:absolute;bottom:20px;left:50%;transform:translateX(-50%);z-index:2;background:rgba(0,0,0,.6);padding:6px 20px;border-radius:10px;border:1px solid rgba(74,222,128,.3);font-size:1.1rem;color:#4ade80;font-weight:600;backdrop-filter:blur(8px)}
+.player-overlay.hidden{display:none}
+
+.streak{position:fixed;top:12px;right:20px;z-index:3;background:rgba(0,0,0,.7);padding:6px 14px;border-radius:8px;border:1px solid rgba(245,87,108,.3);backdrop-filter:blur(10px);text-align:center}
+.streak-label{font-size:.65rem;color:#888}
+.streak-num{font-size:1.2rem;font-weight:700;color:#f5576c}
+
+.hint{position:fixed;bottom:30px;left:50%;transform:translateX(-50%);z-index:3;font-size:.8rem;color:#555;animation:blink 1.5s ease-in-out infinite;white-space:nowrap}
+@keyframes blink{0%,100%{opacity:.3}50%{opacity:1}}
+
+.countdown-overlay{position:fixed;top:0;left:0;width:100%;height:100%;z-index:5;display:none;align-items:center;justify-content:center;pointer-events:none}
+.countdown-overlay.show{display:flex}
+.countdown-text{font-size:10rem;font-weight:900;text-shadow:0 0 80px rgba(245,87,108,.8)}
+.countdown-text.go{color:#4ade80;text-shadow:0 0 80px rgba(74,222,128,.8)}
+.countdown-text.num{color:#f5576c;text-shadow:0 0 80px rgba(245,87,108,.8)}
+.countdown-text.none{color:#888;font-size:4rem}
+
+.no-hand{position:fixed;top:0;left:0;width:100%;height:100%;z-index:4;display:none;align-items:center;justify-content:center;pointer-events:none}
+.no-hand.show{display:flex}
+.no-hand-text{font-size:1.5rem;color:rgba(255,255,255,.2);letter-spacing:4px}
+
+.camera-pip{display:none}
+</style>
+</head>
+<body>
+
+<div class="bg-particles" id="particles"></div>
+
+<div class="header">
+  <div class="title">🪨 石头 · 剪刀 · 布 ✂️</div>
+  <div class="tabs">
+    <div class="tab active" data-mode="round" id="tabRound">回合</div>
+    <div class="tab" data-mode="realtime" id="tabRealtime">实时</div>
+  </div>
+</div>
+
+<div class="streak" id="streakPanel">
+  <div class="streak-label">连胜</div>
+  <div class="streak-num" id="streakNum">0</div>
+</div>
+
+<div class="arena" id="arena">
+  <!-- Left: Computer -->
+  <div class="half left">
+    <div class="half-label left">电脑</div>
+    <div class="computer-svg"><img id="computerImg" src="/static/paper.svg" alt="computer"></div>
+    <div class="computer-name" id="computerName">✋ 布</div>
+  </div>
+
+  <!-- Right: Camera -->
+  <div class="half right">
+    <div class="half-label right">玩家</div>
+    <img src="/video" id="playerCam" alt="camera">
+    <div class="player-overlay hidden" id="playerOverlay">✊ 石头</div>
+  </div>
+</div>
+
+<div class="countdown-overlay" id="countdownOverlay">
+  <div class="countdown-text" id="countdownText">&nbsp;</div>
+</div>
+
+<div class="no-hand" id="noHand">
+  <div class="no-hand-text">👀 没检测到手势</div>
+</div>
+
+<div class="hint" id="hint">按 <b>Space</b> 或 <b>Enter</b> 开始</div>
+
+<script>
+const socket = io();
+
+const GESTURE_IMG = {rock:'rock.svg', paper:'paper.svg', scissors:'scissors.svg'};
+const GESTURE_LABEL = {rock:'✊ 石头', paper:'✋ 布', scissors:'✌️ 剪刀'};
+
+const computerImg = document.getElementById('computerImg');
+const computerName = document.getElementById('computerName');
+const playerOverlay = document.getElementById('playerOverlay');
+const countdownOverlay = document.getElementById('countdownOverlay');
+const countdownText = document.getElementById('countdownText');
+const noHand = document.getElementById('noHand');
+const hintEl = document.getElementById('hint');
+const streakNum = document.getElementById('streakNum');
+const tabRound = document.getElementById('tabRound');
+const tabRealtime = document.getElementById('tabRealtime');
+const streakPanel = document.getElementById('streakPanel');
+
+let streak = 0;
+let playing = false;
+let mode = 'round';
+let rtInterval = null;
+
+function setComputer(g) {
+  const img = computerImg;
+  img.src = '/static/' + GESTURE_IMG[g];
+  computerName.textContent = GESTURE_LABEL[g];
+  img.classList.add('pop');
+  setTimeout(() => img.classList.remove('pop'), 350);
+}
+
+function setPlayer(g) {
+  if (g === 'none') {
+    playerOverlay.classList.add('hidden');
+    return;
+  }
+  playerOverlay.textContent = GESTURE_LABEL[g];
+  playerOverlay.classList.remove('hidden');
+}
+
+function switchMode(newMode) {
+  mode = newMode;
+  tabRound.classList.toggle('active', newMode === 'round');
+  tabRealtime.classList.toggle('active', newMode === 'realtime');
+  streakPanel.style.display = newMode === 'round' ? '' : 'none';
+  hintEl.style.display = newMode === 'round' ? '' : 'none';
+  if (newMode === 'realtime' && !rtInterval) {
+    rtInterval = setInterval(() => socket.emit('realtime_gesture'), 150);
+  }
+  if (newMode !== 'realtime' && rtInterval) {
+    clearInterval(rtInterval);
+    rtInterval = null;
+  }
+}
+
+function startRound() {
+  if (playing || mode !== 'round') return;
+  playing = true;
+  hintEl.style.display = 'none';
+  countdownOverlay.classList.add('show');
+  noHand.classList.remove('show');
+
+  let sec = 3;
+  countdownText.textContent = '3';
+  countdownText.className = 'countdown-text num';
+
+  const timer = setInterval(() => {
+    sec--;
+    if (sec > 0) {
+      countdownText.textContent = sec;
+      countdownText.className = 'countdown-text num';
+    } else if (sec === 0) {
+      countdownText.textContent = 'Go!';
+      countdownText.className = 'countdown-text go';
+    } else {
+      clearInterval(timer);
+      countdownOverlay.classList.remove('show');
+      socket.emit('play');
+    }
+  }, 800);
+}
+
+tabRound.addEventListener('click', () => switchMode('round'));
+tabRealtime.addEventListener('click', () => switchMode('realtime'));
+
+socket.on('round_result', (data) => {
+  playing = false;
+  if (!data.valid) {
+    noHand.classList.add('show');
+    setTimeout(() => {
+      noHand.classList.remove('show');
+      hintEl.style.display = '';
+    }, 1500);
+    return;
+  }
+  setComputer(data.computer);
+  setPlayer(data.player);
+  streak++;
+  streakNum.textContent = streak;
+  setTimeout(() => { hintEl.style.display = ''; }, 2000);
+});
+
+socket.on('realtime_result', (data) => {
+  if (mode !== 'realtime') return;
+  if (!data.valid) {
+    setPlayer('none');
+    return;
+  }
+  setComputer(data.computer);
+  setPlayer(data.player);
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === ' ' || e.key === 'Space' || e.key === 'Enter') {
+    e.preventDefault();
+    startRound();
+  }
+});
+
+for (let i = 0; i < 60; i++) {
+  const s = document.createElement('span');
+  s.style.left = Math.random() * 100 + '%';
+  s.style.animationDuration = (3 + Math.random() * 5) + 's';
+  s.style.animationDelay = Math.random() * 5 + 's';
+  s.style.width = s.style.height = (1 + Math.random() * 2) + 'px';
+  document.getElementById('particles').appendChild(s);
+}
+</script>
+</body>
+</html>

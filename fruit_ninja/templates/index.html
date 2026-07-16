@@ -1,0 +1,529 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>水果忍者</title>
+<script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#000;overflow:hidden;font-family:'Segoe UI',sans-serif;cursor:none}
+#gameCanvas{display:block;width:100vw;height:100vh;background:radial-gradient(ellipse at center,#1a1a2e 0,#0a0a15 100%)}
+#hud{position:fixed;top:20px;left:50%;transform:translateX(-50%);display:flex;gap:40px;align-items:center;z-index:10;
+  background:rgba(0,0,0,0.6);backdrop-filter:blur(8px);padding:10px 30px;border-radius:16px;border:1px solid rgba(255,255,255,0.1)}
+#timer{color:#fff;font-size:26px;font-weight:bold;font-variant-numeric:tabular-nums;letter-spacing:1px;min-width:60px;text-align:center}
+#timer.warning{color:#ff6b6b}
+#score{color:#ffd700;font-size:28px;font-weight:bold;text-shadow:0 0 20px rgba(255,215,0,0.4)}
+#lives{font-size:26px;letter-spacing:4px;display:flex;gap:2px}
+#combo{color:#ff6b6b;font-size:22px;font-weight:bold;opacity:0;transition:opacity 0.2s}
+#combo.show{opacity:1}
+#videoBox{position:fixed;bottom:20px;right:20px;width:160px;height:120px;border-radius:12px;overflow:hidden;z-index:10;
+  border:2px solid rgba(255,255,255,0.2);box-shadow:0 4px 20px rgba(0,0,0,0.5);opacity:0.7;transition:opacity 0.3s}
+#videoBox:hover{opacity:1}
+#videoBox img{width:100%;height:100%;object-fit:cover;transform:scaleX(-1)}
+#gameOver{position:fixed;top:0;left:0;width:100vw;height:100vh;z-index:20;display:none;
+  background:rgba(0,0,0,0.75);backdrop-filter:blur(6px);justify-content:center;align-items:center;flex-direction:column}
+#gameOver.show{display:flex}
+#gameOver h1{color:#ff4757;font-size:64px;text-shadow:0 0 40px rgba(255,71,87,0.5);margin-bottom:10px}
+#gameOver .final-score{color:#ffd700;font-size:36px;margin-bottom:30px}
+#gameOver .final-score span{font-size:48px}
+#restartBtn{padding:14px 50px;font-size:22px;font-weight:bold;color:#fff;background:linear-gradient(135deg,#e74c3c,#c0392b);
+  border:none;border-radius:12px;cursor:pointer;transition:transform 0.2s;box-shadow:0 4px 20px rgba(231,76,60,0.4)}
+#restartBtn:hover{transform:scale(1.08)}
+#restartBtn:active{transform:scale(0.95)}
+#hint{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);color:rgba(255,255,255,0.3);font-size:14px;z-index:5;
+  text-align:center;pointer-events:none;letter-spacing:1px}
+</style>
+</head>
+<body>
+<canvas id="gameCanvas"></canvas>
+
+<div id="hud">
+  <div id="timer">2:00</div>
+  <div id="score">0</div>
+  <div id="combo"></div>
+</div>
+
+<div id="videoBox"><img id="videoFeed" src="/video" alt="camera"></div>
+
+<div id="gameOver">
+  <h1 id="overTitle">💥 游戏结束</h1>
+  <div class="final-score">得分 <span id="finalScore">0</span></div>
+  <button id="restartBtn">再来一次</button>
+</div>
+
+<div id="hint">伸出手，食指滑动切水果 — 小心炸弹！</div>
+
+<script>
+const socket = io();
+
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const scoreEl = document.getElementById('score');
+const comboEl = document.getElementById('combo');
+const timerEl = document.getElementById('timer');
+const overTitle = document.getElementById('overTitle');
+const gameOverEl = document.getElementById('gameOver');
+const finalScoreEl = document.getElementById('finalScore');
+
+let W, H;
+
+function resize() {
+    W = canvas.width = window.innerWidth;
+    H = canvas.height = window.innerHeight;
+}
+window.addEventListener('resize', resize);
+resize();
+
+const GRAVITY = 0.12;
+const BLADE_MAX = 16;
+const COMBO_WINDOW = 700;
+const SPAWN_BASE = 1.8;
+const GAME_DURATION = 120;
+
+const FRUIT_DEFS = [
+    { name:'watermelon', r:52, outer:'#2ecc71', inner:'#e74c3c', stripe:'#27ae60', pts:3, weight:4 },
+    { name:'apple',      r:38, outer:'#e74c3c', inner:'#f0f0f0', stripe:null,     pts:1, weight:5 },
+    { name:'orange',     r:36, outer:'#f39c12', inner:'#ffe0b2', stripe:null,     pts:1, weight:5 },
+    { name:'pineapple',  r:44, outer:'#f1c40f', inner:'#fff8dc', stripe:null,     pts:2, weight:3 },
+    { name:'bomb',       r:38, outer:'#2c3e50', inner:'#c0392b', stripe:null,     pts:-99, weight:1 },
+];
+
+let state = {
+    fruits: [],
+    halves: [],
+    particles: [],
+    blade: [],
+    score: 0,
+    combo: 0,
+    comboTimer: 0,
+    lastCutTime: 0,
+    spawnTimer: 0,
+    spawnInterval: SPAWN_BASE,
+    elapsed: 0,
+    timeRemaining: GAME_DURATION,
+    running: false,
+    timeUp: false,
+};
+
+let fingertip = null;
+
+socket.on('connect', () => console.log('Socket connected'));
+socket.on('fingertip', (data) => {
+    fingertip = data;
+    if (data && state.running) {
+        state.blade.push({ x: data.x, y: data.y, t: Date.now() });
+        if (state.blade.length > BLADE_MAX) state.blade.shift();
+        checkCut();
+    } else if (!data) {
+        state.blade = [];
+    }
+});
+
+function rand(a, b) { return a + Math.random() * (b - a); }
+function pick(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
+function dist(x1,y1,x2,y2) { return Math.hypot(x2-x1, y2-y1); }
+
+function spawnFruit() {
+    const def = pick(FRUIT_DEFS);
+    const x = rand(60, W - 60);
+    const f = {
+        def, x, y: H + def.r,
+        vx: rand(-4, 4),
+        vy: rand(-16, -11),
+        r: def.r,
+        rot: rand(0, Math.PI * 2),
+        rotV: rand(-0.12, 0.12),
+        alive: true,
+        missed: false,
+    };
+    state.fruits.push(f);
+}
+
+function checkCut() {
+    const b = state.blade;
+    if (b.length < 2) return;
+    const p1 = b[b.length - 2];
+    const p2 = b[b.length - 1];
+    if (!p1 || !p2) return;
+
+    const sx = p2.x * W, sy = p2.y * H;
+    const ex = p1.x * W, ey = p1.y * H;
+
+    for (let i = state.fruits.length - 1; i >= 0; i--) {
+        const f = state.fruits[i];
+        if (!f.alive) continue;
+
+        const cx = f.x, cy = f.y;
+        const dx = ex - sx, dy = ey - sy;
+        const fx = cx - sx, fy = cy - sy;
+        const segLen2 = dx * dx + dy * dy;
+        let t = (fx * dx + fy * dy) / segLen2;
+        t = Math.max(0, Math.min(1, t));
+        const closestX = sx + t * dx;
+        const closestY = sy + t * dy;
+        const d = dist(cx, cy, closestX, closestY);
+
+        if (d < f.r + 6) {
+            cutFruit(f, i);
+            break;
+        }
+    }
+}
+
+function cutFruit(f, idx) {
+    f.alive = false;
+    state.fruits.splice(idx, 1);
+
+    if (f.def.name === 'bomb') {
+        triggerBomb(f);
+        return;
+    }
+
+    const angle = Math.atan2(f.vy, f.vx);
+    const spread = 0.6;
+    const spd = Math.hypot(f.vx, f.vy) * 0.7 + 1;
+
+    for (let side = -1; side <= 1; side += 2) {
+        const a = angle + side * spread;
+        state.halves.push({
+            x: f.x, y: f.y,
+            vx: Math.cos(a) * spd + f.vx * 0.2,
+            vy: Math.sin(a) * spd + f.vy * 0.2,
+            r: f.r, rot: f.rot, rotV: f.rotV + side * 0.05,
+            inner: f.def.inner, outer: f.def.outer,
+            side, age: 0,
+        });
+    }
+
+    const count = Math.min(18, Math.floor(f.r * 0.5));
+    for (let i = 0; i < count; i++) {
+        const a = rand(0, Math.PI * 2);
+        const s = rand(1.5, 5);
+        state.particles.push({
+            x: f.x, y: f.y,
+            vx: Math.cos(a) * s, vy: Math.sin(a) * s - 1,
+            r: rand(2, 5), color: pick([f.def.inner, f.def.outer, '#fff']),
+            life: 1, decay: rand(0.015, 0.035),
+        });
+    }
+
+    const now = Date.now();
+    if (now - state.lastCutTime < COMBO_WINDOW) {
+        state.combo++;
+    } else {
+        state.combo = 1;
+    }
+    state.lastCutTime = now;
+    state.comboTimer = Date.now();
+
+    const bonus = Math.min(state.combo, 5);
+    state.score += f.def.pts * bonus;
+    updateHUD();
+}
+
+function triggerBomb(f) {
+    for (let i = 0; i < 40; i++) {
+        const a = rand(0, Math.PI * 2);
+        const s = rand(2, 8);
+        state.particles.push({
+            x: f.x, y: f.y,
+            vx: Math.cos(a) * s, vy: Math.sin(a) * s - 2,
+            r: rand(3, 7), color: pick(['#e74c3c','#c0392b','#ff6b6b','#333']),
+            life: 1, decay: rand(0.01, 0.025),
+        });
+    }
+    state.score = Math.max(0, state.score - 30);
+    updateHUD();
+}
+
+function missFruit(f) {
+    state.score = Math.max(0, state.score - 5);
+    updateHUD();
+}
+
+function updateHUD() {
+    scoreEl.textContent = state.score;
+    const secs = Math.ceil(state.timeRemaining);
+    const m = Math.floor(secs / 60);
+    const s = secs % 60;
+    timerEl.textContent = m + ':' + (s < 10 ? '0' : '') + s;
+    timerEl.classList.toggle('warning', secs <= 10);
+}
+
+function endGame(timeUp) {
+    state.running = false;
+    state.fruits = [];
+    state.halves = [];
+    state.blade = [];
+    state.timeUp = !!timeUp;
+    finalScoreEl.textContent = state.score;
+    overTitle.textContent = timeUp ? '⏰ 时间到!' : '💥 游戏结束';
+    gameOverEl.classList.add('show');
+}
+
+function restart() {
+    state.running = true;
+    state.fruits = [];
+    state.halves = [];
+    state.particles = [];
+    state.blade = [];
+    state.score = 0;
+    state.combo = 0;
+    state.comboTimer = 0;
+    state.lastCutTime = 0;
+    state.spawnTimer = 0;
+    state.spawnInterval = SPAWN_BASE;
+    state.elapsed = 0;
+    state.timeRemaining = GAME_DURATION;
+    state.timeUp = false;
+    updateHUD();
+    gameOverEl.classList.remove('show');
+}
+
+document.getElementById('restartBtn').addEventListener('click', restart);
+document.addEventListener('keydown', (e) => {
+    if ((e.key === 'Enter' || e.key === ' ') && gameOverEl.classList.contains('show')) {
+        e.preventDefault();
+        restart();
+        document.getElementById('restartBtn').blur();
+    }
+});
+
+function drawBlade() {
+    const b = state.blade;
+    if (b.length < 2) return;
+    const now = Date.now();
+
+    for (let i = 1; i < b.length; i++) {
+        const p0 = b[i - 1], p1 = b[i];
+        const age = (now - p1.t) / 300;
+        if (age > 1) continue;
+        const alpha = 1 - age;
+        const width = (6 - i * 0.3) * alpha;
+
+        const sx = p0.x * W, sy = p0.y * H;
+        const ex = p1.x * W, ey = p1.y * H;
+
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.lineTo(ex, ey);
+        ctx.strokeStyle = `rgba(255,255,255,${alpha * 0.9})`;
+        ctx.lineWidth = Math.max(1, width);
+        ctx.lineCap = 'round';
+        ctx.shadowColor = `rgba(150,220,255,${alpha * 0.6})`;
+        ctx.shadowBlur = 18 * alpha;
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(ex, ey, Math.max(1, width * 0.6), 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(255,255,255,${alpha * 0.7})`;
+        ctx.shadowBlur = 12 * alpha;
+        ctx.fill();
+    }
+    ctx.shadowBlur = 0;
+}
+
+function drawFruit(f) {
+    ctx.save();
+    ctx.translate(f.x, f.y);
+    ctx.rotate(f.rot);
+
+    const r = f.r;
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.fillStyle = f.def.outer;
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(0,0,0,0.25)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    if (f.def.name === 'watermelon') {
+        for (let i = -2; i <= 2; i++) {
+            const sx = i * r * 0.35;
+            ctx.beginPath();
+            ctx.ellipse(sx, 0, r * 0.12, r * 0.85, 0, 0, Math.PI * 2);
+            ctx.fillStyle = f.def.stripe;
+            ctx.globalAlpha = 0.4;
+            ctx.fill();
+            ctx.globalAlpha = 1;
+        }
+    } else if (f.def.name === 'apple' || f.def.name === 'pineapple') {
+        ctx.beginPath();
+        ctx.ellipse(0, -r * 0.85, r * 0.15, r * 0.3, -0.3, 0, Math.PI * 2);
+        ctx.fillStyle = '#27ae60';
+        ctx.fill();
+    } else if (f.def.name === 'orange') {
+        for (let i = 0; i < 6; i++) {
+            const a = i * Math.PI / 3;
+            ctx.beginPath();
+            ctx.arc(Math.cos(a) * r * 0.4, Math.sin(a) * r * 0.4, r * 0.08, 0, Math.PI * 2);
+            ctx.fillStyle = 'rgba(0,0,0,0.08)';
+            ctx.fill();
+        }
+    }
+
+    ctx.restore();
+}
+
+function drawHalf(h) {
+    ctx.save();
+    ctx.translate(h.x, h.y);
+    ctx.rotate(h.rot + h.side * Math.PI * 0.5);
+
+    ctx.beginPath();
+    ctx.arc(0, 0, h.r, -Math.PI / 2, Math.PI / 2);
+    ctx.closePath();
+    ctx.fillStyle = h.outer;
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(0,0,0,0.25)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(0, 0, h.r, Math.PI / 2, -Math.PI / 2);
+    ctx.closePath();
+    ctx.fillStyle = h.inner;
+    ctx.fill();
+
+    ctx.restore();
+}
+
+function drawParticle(p) {
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.r * p.life, 0, Math.PI * 2);
+    ctx.fillStyle = p.color;
+    ctx.globalAlpha = p.life;
+    ctx.fill();
+    ctx.globalAlpha = 1;
+}
+
+function background() {
+    const grad = ctx.createRadialGradient(W / 2, H * 0.4, 0, W / 2, H * 0.4, W * 0.7);
+    grad.addColorStop(0, '#1a1a2e');
+    grad.addColorStop(0.5, '#16213e');
+    grad.addColorStop(1, '#0a0a15');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, W, H);
+}
+
+let bgStars = [];
+for (let i = 0; i < 50; i++) {
+    bgStars.push({ x: Math.random(), y: Math.random(), r: Math.random() * 1.5 + 0.5, s: Math.random() * 0.02 + 0.005 });
+}
+
+function drawBackground() {
+    background();
+    bgStars.forEach((s, i) => {
+        const bx = s.x * W, by = s.y * H;
+        s.y += s.s * 0.3;
+        if (s.y > 1) { s.y = 0; s.x = Math.random(); }
+        ctx.beginPath();
+        ctx.arc(bx, by, s.r, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(255,255,255,${0.15 + Math.sin(Date.now() * 0.002 + i) * 0.1})`;
+        ctx.fill();
+    });
+}
+
+function gameLoop(ts) {
+    if (!state.running) {
+        drawBackground();
+        drawBlade();
+        if (fingertip) {
+            const cx = fingertip.x * W, cy = fingertip.y * H;
+            ctx.beginPath();
+            ctx.arc(cx, cy, 12, 0, Math.PI * 2);
+            ctx.fillStyle = 'rgba(255,255,255,0.15)';
+            ctx.fill();
+            ctx.beginPath();
+            ctx.arc(cx, cy, 4, 0, Math.PI * 2);
+            ctx.fillStyle = 'rgba(255,255,255,0.4)';
+            ctx.fill();
+        }
+        requestAnimationFrame(gameLoop);
+        return;
+    }
+
+    const dt = 1;
+    state.elapsed += dt / 60;
+    state.timeRemaining = Math.max(0, GAME_DURATION - state.elapsed);
+    const secs = Math.ceil(state.timeRemaining);
+    const m = Math.floor(secs / 60);
+    const s = secs % 60;
+    timerEl.textContent = m + ':' + (s < 10 ? '0' : '') + s;
+    timerEl.classList.toggle('warning', secs <= 10);
+    if (state.timeRemaining <= 0) { endGame(true); }
+
+    state.spawnInterval = Math.max(0.8, SPAWN_BASE - state.elapsed * 0.008);
+
+    state.spawnTimer += dt / 60;
+    if (state.spawnTimer >= state.spawnInterval) {
+        state.spawnTimer = 0;
+        spawnFruit();
+        if (Math.random() < 0.15) spawnFruit();
+    }
+
+    for (let i = state.fruits.length - 1; i >= 0; i--) {
+        const f = state.fruits[i];
+        f.x += f.vx;
+        f.y += f.vy;
+        f.vy += GRAVITY;
+        f.rot += f.rotV;
+
+        if (f.vy > 0 && f.y > H + f.r * 2) {
+            if (f.alive) missFruit(f);
+            state.fruits.splice(i, 1);
+        }
+    }
+
+    for (let i = state.halves.length - 1; i >= 0; i--) {
+        const h = state.halves[i];
+        h.x += h.vx;
+        h.y += h.vy;
+        h.vy += GRAVITY;
+        h.rot += h.rotV;
+        h.age++;
+        if (h.age > 120) { state.halves.splice(i, 1); continue; }
+    }
+
+    for (let i = state.particles.length - 1; i >= 0; i--) {
+        const p = state.particles[i];
+        p.x += p.vx;
+        p.y += p.vy;
+        p.vy += 0.08;
+        p.life -= p.decay;
+        if (p.life <= 0) { state.particles.splice(i, 1); }
+    }
+
+    if (state.combo > 0 && Date.now() - state.comboTimer > COMBO_WINDOW) {
+        state.combo = 0;
+        comboEl.classList.remove('show');
+    }
+    if (state.combo > 1) {
+        comboEl.textContent = `🔥 ${state.combo}x 连击`;
+        comboEl.classList.add('show');
+    }
+
+    drawBackground();
+    drawBlade();
+
+    for (const f of state.fruits) drawFruit(f);
+    for (const h of state.halves) drawHalf(h);
+    for (const p of state.particles) drawParticle(p);
+
+    if (fingertip) {
+        const cx = fingertip.x * W, cy = fingertip.y * H;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 14, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(255,255,200,0.12)';
+        ctx.fill();
+    }
+
+    requestAnimationFrame(gameLoop);
+}
+
+restart();
+requestAnimationFrame(gameLoop);
+</script>
+</body>
+</html>

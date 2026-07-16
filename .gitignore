@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.env
+.vscode/
+.idea/
+*.egg-info/
+
+# Pre-trained weights (download separately)
+weights/
+
+# Test outputs
+test_images/*_rmbg.png

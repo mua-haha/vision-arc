@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>YOLO 实时检测</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            background: #0f172a;
+            color: #e2e8f0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            min-height: 100vh;
+            padding: 20px;
+        }
+        h1 { margin: 16px 0; font-size: 22px; }
+        .controls {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            margin-bottom: 16px;
+            flex-wrap: wrap;
+            justify-content: center;
+        }
+        .controls select {
+            background: #1e293b;
+            color: #e2e8f0;
+            border: 1px solid #334155;
+            border-radius: 8px;
+            padding: 8px 16px;
+            font-size: 15px;
+            cursor: pointer;
+        }
+        .controls select:focus { outline: none; border-color: #22c55e; }
+        .btn {
+            border: none;
+            border-radius: 8px;
+            padding: 8px 20px;
+            font-size: 15px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background 0.2s;
+        }
+        .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+        .btn-green { background: #22c55e; color: #0f172a; }
+        .btn-green:hover { background: #16a34a; }
+        .btn-red { background: #ef4444; color: #fff; }
+        .btn-red:hover { background: #dc2626; }
+        .btn-blue { background: #3b82f6; color: #fff; }
+        .btn-blue:hover { background: #2563eb; }
+        .container {
+            width: 100%;
+            max-width: 960px;
+            min-height: 200px;
+            border-radius: 12px;
+            overflow: hidden;
+            box-shadow: 0 0 30px rgba(0,0,0,0.5);
+            position: relative;
+        }
+        .container img { width: 100%; display: block; }
+        .overlay {
+            position: absolute;
+            inset: 0;
+            background: rgba(15,23,42,0.88);
+            display: none;
+            align-items: center;
+            justify-content: center;
+            flex-direction: column;
+            gap: 16px;
+            font-size: 18px;
+            z-index: 10;
+        }
+        .overlay.show { display: flex; }
+        .info {
+            margin-top: 12px;
+            text-align: center;
+            color: #94a3b8;
+            font-size: 14px;
+        }
+        .info span { color: #22c55e; }
+        .toast {
+            position: fixed;
+            top: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: #1e293b;
+            color: #e2e8f0;
+            padding: 10px 24px;
+            border-radius: 8px;
+            font-size: 14px;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.5);
+            opacity: 0;
+            transition: opacity 0.3s;
+            pointer-events: none;
+            z-index: 100;
+        }
+        .toast.show { opacity: 1; }
+        .toast.error { border-left: 4px solid #ef4444; }
+        .toast.success { border-left: 4px solid #22c55e; }
+    </style>
+</head>
+<body>
+    <div class="toast" id="toast"></div>
+    <h1>YOLO 实时摄像头检测</h1>
+    <div class="controls">
+        <select id="modeSelect">
+            {% for key in modes %}
+            <option value="{{ key }}" {% if key == current_mode %}selected{% endif %}>
+                {{ labels[key] }} ({{ key }})
+            </option>
+            {% endfor %}
+        </select>
+        <button class="btn btn-green" id="switchBtn" onclick="switchMode()">切换</button>
+        <button class="btn btn-red" id="stopBtn" onclick="stopCamera()">关闭摄像头</button>
+        <button class="btn btn-blue" id="fsBtn" onclick="toggleFullscreen()">全屏</button>
+    </div>
+    <div class="container">
+        <img id="videoImg" src="{{ url_for('video_feed') }}" alt="视频流加载中...">
+        <div class="overlay" id="overlay">
+            <div>摄像头已关闭</div>
+            <button class="btn btn-blue" onclick="location.reload()">重新打开</button>
+        </div>
+    </div>
+    <div class="info">
+        <span>●</span> FPS: <span id="fps">{{ fps }}</span> &nbsp;|&nbsp; 设备: {{ device_name }}
+        &nbsp;|&nbsp; 模型: <span id="modelName">{{ model_name }}</span>
+        {% if world_prompts %}
+        &nbsp;|&nbsp; 提示词: {{ world_prompts }}
+        {% endif %}
+    </div>
+    <script>
+        let switching = false;
+
+        function showToast(msg, type) {
+            const t = document.getElementById("toast");
+            t.textContent = msg;
+            t.className = "toast " + type + " show";
+            setTimeout(() => t.classList.remove("show"), 3000);
+        }
+
+        async function switchMode() {
+            if (switching) return;
+            const sel = document.getElementById("modeSelect");
+            const mode = sel.value;
+            const btn = document.getElementById("switchBtn");
+            btn.disabled = true;
+            switching = true;
+            showToast("正在切换 " + sel.options[sel.selectedIndex].text + " ...", "success");
+            try {
+                const r = await fetch("/set_mode/" + mode);
+                let data;
+                try {
+                    data = await r.json();
+                } catch (e) {
+                    const text = await r.text();
+                    showToast("服务器错误: " + text.slice(0, 100), "error");
+                    return;
+                }
+                if (data.error) {
+                    let msg = data.error;
+                    if (data.url) msg += " 下载: " + data.url;
+                    showToast(msg, "error");
+                } else {
+                    showToast("已切换: " + data.label, "success");
+                    document.getElementById("modelName").textContent = mode;
+                }
+            } catch (e) {
+                showToast("请求失败: " + e.message, "error");
+            } finally {
+                btn.disabled = false;
+                switching = false;
+            }
+        }
+
+        async function stopCamera() {
+            try {
+                await fetch("/stop");
+            } catch (e) {}
+            document.getElementById("overlay").classList.add("show");
+            document.getElementById("stopBtn").disabled = true;
+            showToast("摄像头已释放", "success");
+        }
+
+        function toggleFullscreen() {
+            const el = document.querySelector(".container");
+            const btn = document.getElementById("fsBtn");
+            if (!document.fullscreenElement) {
+                el.requestFullscreen().then(() => btn.textContent = "退出全屏").catch(() => {});
+            } else {
+                document.exitFullscreen().then(() => btn.textContent = "全屏").catch(() => {});
+            }
+        }
+
+        document.addEventListener("fullscreenchange", () => {
+            document.getElementById("fsBtn").textContent = document.fullscreenElement ? "退出全屏" : "全屏";
+        });
+
+        async function refreshStats() {
+            try {
+                const r = await fetch("/stats");
+                const data = await r.json();
+                document.getElementById("fps").textContent = data.fps;
+            } catch (e) {}
+        }
+        setInterval(refreshStats, 2000);
+    </script>
+</body>
+</html>

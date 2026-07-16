@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>手势控制</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:system-ui,sans-serif;background:#0f0f1a;color:#e0e0e0;min-height:100vh;display:flex;flex-direction:column;align-items:center}
+.header{width:100%;max-width:1100px;padding:20px 20px 10px;text-align:center}
+.header h1{font-size:26px;margin-bottom:4px}
+.status{font-size:13px;display:flex;gap:16px;justify-content:center;align-items:center;flex-wrap:wrap}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}
+.dot.green{background:#4ade80}.dot.red{background:#f87171}
+.tabs{display:flex;gap:4px;background:#1a1a2e;border-radius:10px;padding:4px;margin:12px 0}
+.tab{padding:8px 20px;border:none;border-radius:8px;background:transparent;color:#888;cursor:pointer;font-size:14px;transition:.2s}
+.tab.active{background:#4a6cf7;color:#fff}
+.tab:hover:not(.active){color:#ccc}
+.main{width:100%;max-width:1100px;padding:0 20px 20px;display:flex;gap:20px;flex-wrap:wrap}
+.left{flex:1;min-width:420px}
+.cam-wrap{background:#000;border-radius:12px;overflow:hidden}
+.cam-wrap img{width:100%;display:block}
+.badge{margin-top:10px;text-align:center;font-size:18px;padding:10px;background:#1a1a2e;border-radius:10px}
+.badge .name{font-size:22px;font-weight:600;color:#4ade80}
+.right{flex:0 0 340px}
+.panel{background:#1a1a2e;border-radius:12px;padding:16px;margin-bottom:12px}
+.panel h3{font-size:14px;color:#888;margin-bottom:10px;text-transform:uppercase;letter-spacing:1px}
+.row{display:flex;align-items:center;gap:6px;padding:5px 0;border-bottom:1px solid #222;font-size:13px}
+.row:last-child{border-bottom:none}
+.row .label{flex:0 0 76px;color:#ccc;font-size:13px}
+.row select{flex:1;background:#0f0f1a;color:#e0e0e0;border:1px solid #333;border-radius:6px;padding:4px 6px;font-size:12px;cursor:pointer}
+.row select:focus{border-color:#4a6cf7;outline:none}
+.row input{flex:1;background:#0f0f1a;color:#e0e0e0;border:1px solid #555;border-radius:6px;padding:4px 6px;font-size:12px}
+.row input:focus{border-color:#4a6cf7;outline:none}
+.log{max-height:180px;overflow-y:auto;font-size:12px}
+.log-item{padding:3px 0;border-bottom:1px solid #222;display:flex;justify-content:space-between;gap:8px}
+.log-item .t{color:#666;flex-shrink:0}
+.log-item .g{color:#4ade80}
+.log-item .k{color:#888}
+.hint{width:100%;max-width:1100px;padding:0 20px 20px}
+.hint p{background:#1a1a2e;border-radius:10px;padding:10px 16px;font-size:13px;color:#888}
+.toggle-wrap{display:inline-flex;align-items:center;gap:6px;font-size:13px;cursor:pointer}
+.toggle{position:relative;width:38px;height:20px;background:#444;border-radius:10px;cursor:pointer;transition:.2s;display:inline-block;vertical-align:middle}
+.toggle.on{background:#4ade80}
+.toggle::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;background:#fff;border-radius:50%;transition:.2s}
+.toggle.on::after{left:20px}
+.slider-wrap{display:flex;align-items:center;gap:10px;padding:8px 0;font-size:13px}
+.slider-wrap input{flex:1}
+.mouse-legend{font-size:12px;color:#888;line-height:1.8;padding:8px 0}
+.mouse-legend span{display:inline-block;background:#0f0f1a;border-radius:4px;padding:2px 8px;margin:2px;font-size:11px}
+</style>
+</head>
+<body>
+<div class="header">
+  <h1>🖐️ 手势控制</h1>
+  <div class="status">
+    <span><span class="dot green" id="connDot"></span>运行中</span>
+    <span id="modeLabel">手势命令</span>
+    <span class="toggle-wrap" id="mainToggle">
+      <span class="toggle" id="execToggle"></span>
+      <span id="execLabel">执行:关</span>
+    </span>
+    <span>手势: <strong id="currentGesture">—</strong></span>
+  </div>
+</div>
+<div class="tabs">
+  <button class="tab active" data-mode="gesture">手势命令</button>
+  <button class="tab" data-mode="mouse">空中鼠标</button>
+  <button class="tab" data-mode="swipe">快捷滑动</button>
+</div>
+<div class="main">
+  <div class="left">
+    <div class="cam-wrap">
+      <img id="stream" src="/stream">
+    </div>
+    <div class="badge">
+      当前: <span class="name" id="gestureName">—</span>
+    </div>
+    <div class="panel" id="logPanel" style="display:none">
+      <h3 id="logTitle">📋 操作日志</h3>
+      <div class="log" id="logList"></div>
+    </div>
+  </div>
+  <div class="right" id="configPanel">
+    <div class="panel"><h3>📋 加载中…</h3></div>
+  </div>
+</div>
+<div class="hint"><p id="hintText">每个模式有独立的执行开关，比划对了再打开。</p></div>
+<script src="https://cdn.socket.io/4.8.1/socket.io.min.js"></script>
+<script>
+const socket = io();
+const streamImg = document.getElementById("stream");
+const gestureName = document.getElementById("gestureName");
+const configPanel = document.getElementById("configPanel");
+const hintText = document.getElementById("hintText");
+const tabs = document.querySelectorAll(".tab");
+const execToggle = document.getElementById("execToggle");
+const execLabel = document.getElementById("execLabel");
+const modeLabel = document.getElementById("modeLabel");
+const logPanel = document.getElementById("logPanel");
+const logList = document.getElementById("logList");
+let mode = "gesture";
+let modeEnabled = { gesture: false, mouse: false, swipe: false };
+
+const GESTURE_NAMES = {
+  thumb_up:"👍竖大拇指", thumb_down:"👎倒拇指", peace:"✌️比耶",
+  ok_sign:"👌OK", fist:"✊握拳", point_up:"☝️手指上指",
+  iloveyou:"🤟我爱你", rock:"🤘摇滚", call_me:"🤙打电话",
+  five:"✋五指张开", swipe_left:"👈左滑", swipe_right:"👉右滑",
+  swipe_up:"👆上滑", swipe_down:"👇下滑"
+};
+const LABELS = { gesture:"手势命令", mouse:"空中鼠标", swipe:"快捷滑动" };
+const HINTS = {
+  gesture:"竖起手指做手势，松开触发快捷键。",
+  mouse:"食指控制鼠标。拇指+食指捏合=按住左键，松开=释放/双击(快速捏合两次)。拇指+中指捏合=右键。",
+  swipe:"五指张开快速滑动触发方向键。下方显示滑动记录。"
+};
+const SWIPE_LIST = ["swipe_left","swipe_right","swipe_up","swipe_down"];
+
+// ── Tab ──
+tabs.forEach(tab => {
+  tab.addEventListener("click", () => {
+    tabs.forEach(t => t.classList.remove("active"));
+    tab.classList.add("active");
+    mode = tab.dataset.mode;
+    modeLabel.textContent = LABELS[mode];
+    hintText.textContent = HINTS[mode];
+    updateToggleUI();
+    logPanel.style.display = mode === "swipe" || mode === "mouse" ? "block" : "none";
+    document.getElementById("logTitle").textContent = mode === "swipe" ? "📋 滑动日志" : mode === "mouse" ? "🖱️ 鼠标日志" : "📋 操作日志";
+    socket.emit("set_mode", { mode });
+    socket.emit("get_config");
+  });
+});
+
+// ── Toggle ──
+execToggle.addEventListener("click", () => {
+  modeEnabled[mode] = !modeEnabled[mode];
+  socket.emit("toggle_execution", { mode, enabled: modeEnabled[mode] });
+  updateToggleUI();
+});
+
+function updateToggleUI() {
+  const en = modeEnabled[mode] || false;
+  execToggle.classList.toggle("on", en);
+  execLabel.textContent = "执行:" + (en ? "开" : "关");
+}
+
+socket.on("execution_state", (data) => {
+  if (data.mode_enabled) {
+    modeEnabled = data.mode_enabled;
+    updateToggleUI();
+  }
+});
+
+// ── Gesture poll ──
+async function pollGesture() {
+  try {
+    const r = await fetch("/gesture");
+    const d = await r.json();
+    gestureName.textContent = d.gesture || "—";
+    if (d.mode_enabled) { modeEnabled = d.mode_enabled; updateToggleUI(); }
+  } catch {}
+  setTimeout(pollGesture, 200);
+}
+pollGesture();
+
+// ── Config ──
+const SHORTCUTS = [
+  {label:"禁用",keys:[]},
+  {label:"Ctrl+C",keys:["ctrl","c"]},{label:"Ctrl+V",keys:["ctrl","v"]},
+  {label:"Ctrl+Z",keys:["ctrl","z"]},{label:"Ctrl+S",keys:["ctrl","s"]},
+  {label:"Ctrl+A",keys:["ctrl","a"]},{label:"Ctrl+X",keys:["ctrl","x"]},
+  {label:"Alt+F4",keys:["alt","f4"]},{label:"Alt+Tab",keys:["alt","tab"]},
+  {label:"Alt+←",keys:["alt","left"]},{label:"Alt+→",keys:["alt","right"]},
+  {label:"Win+D",keys:["win","d"]},{label:"Win+M",keys:["win","m"]},
+  {label:"Win+L",keys:["win","l"]},{label:"Win+Tab",keys:["win","tab"]},
+  {label:"Win+E",keys:["win","e"]},
+  {label:"Enter",keys:["enter"]},{label:"Escape",keys:["escape"]},
+  {label:"Delete",keys:["delete"]},
+  {label:"←",keys:["left"]},{label:"→",keys:["right"]},
+  {label:"↑",keys:["up"]},{label:"↓",keys:["down"]},
+  {label:"Space",keys:["space"]},{label:"Tab",keys:["tab"]},
+  {label:"自定义",keys:null},
+];
+
+function keysMatch(a,b) {
+  if (!a||!b||a.length!==b.length) return false;
+  return a.every((k,i)=>k.toLowerCase()===b[i].toLowerCase());
+}
+
+function renderConfig(cfg) {
+  let html = "";
+
+  if (mode === "swipe") {
+    html += `<div class="panel"><h3>📋 滑动方向</h3>`;
+    for (const g of SWIPE_LIST) {
+      const cur = cfg[g] || ["left"];
+      const name = GESTURE_NAMES[g] || g;
+      let opts = "";
+      for (const s of SHORTCUTS) {
+        if (s.keys===null) {
+          const isCustom = !SHORTCUTS.some(o=>o.keys!==null&&keysMatch(cur,o.keys));
+          opts+=`<option value="__custom__" ${isCustom?"selected":""}>${s.label}</option>`;
+          continue;
+        }
+        opts+=`<option value='${JSON.stringify(s.keys)}' ${keysMatch(cur,s.keys)?"selected":""}>${s.label}</option>`;
+      }
+      const isCustom = !SHORTCUTS.some(o=>o.keys!==null&&keysMatch(cur,o.keys)) && cur.length>0;
+      html+=`<div class="row"><span class="label">${name}</span><select data-g="${g}">${opts}</select><input data-g="${g}" class="custom" style="${isCustom?"":"display:none"}" value="${cur.join(",")}" placeholder="ctrl,shift,tab"></div>`;
+    }
+    html += `</div>`;
+  } else if (mode === "gesture") {
+    const list = ["thumb_up","thumb_down","peace","ok_sign","fist","point_up","iloveyou","rock","call_me","five"];
+    html += `<div class="panel"><h3>📋 手势快捷键</h3>`;
+    for (const g of list) {
+      const cur = cfg[g] || [];
+      const name = GESTURE_NAMES[g] || g;
+      let opts = "";
+      for (const s of SHORTCUTS) {
+        if (s.keys===null) {
+          const isCustom = !SHORTCUTS.some(o=>o.keys!==null&&keysMatch(cur,o.keys));
+          opts+=`<option value="__custom__" ${isCustom?"selected":""}>${s.label}</option>`;
+          continue;
+        }
+        opts+=`<option value='${JSON.stringify(s.keys)}' ${keysMatch(cur,s.keys)?"selected":""}>${s.label}</option>`;
+      }
+      const isCustom = !SHORTCUTS.some(o=>o.keys!==null&&keysMatch(cur,o.keys)) && cur.length>0;
+      html+=`<div class="row"><span class="label">${name}</span><select data-g="${g}">${opts}</select><input data-g="${g}" class="custom" style="${isCustom?"":"display:none"}" value="${cur.join(",")}" placeholder="ctrl,shift,tab"></div>`;
+    }
+    html += `</div>`;
+  } else if (mode === "mouse") {
+    html += `<div class="panel"><h3>🖱️ 鼠标控制</h3>`;
+    html += `<div class="mouse-legend">
+      <span>食指指尖 = 控制光标</span><br>
+      <span>拇指+食指捏合 = 按住左键</span><br>
+      <span>捏合后移动 = 拖拽</span><br>
+      <span>松开拇指食指 = 左键释放(快速捏合松开两次 = 双击)</span><br>
+      <span>拇指+中指捏合 = 右键点击</span>
+    </div>`;
+    html += `<div class="slider-wrap">
+      <span>灵敏度</span>
+      <input type="range" id="sensSlider" min="0.5" max="3" step="0.1" value="1.0">
+      <span id="sensVal">1.0x</span>
+    </div>`;
+    html += `</div>`;
+  }
+
+  configPanel.innerHTML = html;
+
+  configPanel.querySelectorAll("select").forEach(sel=>{
+    sel.addEventListener("change",()=>{
+      const g=sel.dataset.g;
+      const inp=sel.nextElementSibling;
+      if (sel.value==="__custom__"){inp.style.display="block";inp.focus();return}
+      inp.style.display="none";
+      socket.emit("update_config",{gesture:g,keys:JSON.parse(sel.value)});
+    });
+  });
+  configPanel.querySelectorAll(".custom").forEach(inp=>{
+    inp.addEventListener("change",()=>{
+      const g=inp.dataset.g;
+      socket.emit("update_config",{gesture:g,keys:inp.value.split(",").map(k=>k.trim()).filter(Boolean)});
+    });
+  });
+
+  const sens = document.getElementById("sensSlider");
+  const sensV = document.getElementById("sensVal");
+  if (sens) {
+    sens.addEventListener("input",()=>{
+      sensV.textContent = parseFloat(sens.value).toFixed(1) + "x";
+      socket.emit("set_sensitivity", {sensitivity: parseFloat(sens.value)});
+    });
+  }
+}
+
+socket.on("config", renderConfig);
+socket.on("connect", () => socket.emit("get_config"));
+
+// ── Gesture / Mouse executed log ──
+socket.on("gesture_executed", (d) => {
+  if (mode !== "swipe") return;
+  addLog(GESTURE_NAMES[d.gesture] || d.gesture, d.keys ? d.keys.join("+") : "");
+});
+socket.on("mouse_event", (d) => {
+  if (mode !== "mouse") return;
+  addLog(d.action, d.keys ? d.keys.join("+") : "");
+});
+function addLog(name, keys) {
+  const item = document.createElement("div");
+  item.className = "log-item";
+  item.innerHTML = `<span class="t">${new Date().toLocaleTimeString()}</span><span class="g">${name}</span><span class="k">${keys ? "→ "+keys : ""}</span>`;
+  logList.insertBefore(item, logList.firstChild);
+  if (logList.children > 30) logList.lastChild.remove();
+}
+
+// ── Stream refresh ──
+setInterval(() => { streamImg.src = "/stream?_="+Date.now(); }, 8000);
+streamImg.addEventListener("error", () => { setTimeout(() => { streamImg.src = "/stream?_="+Date.now(); }, 1000); });
+</script>
+</body>
+</html>
